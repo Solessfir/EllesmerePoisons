@@ -13,6 +13,7 @@ One movable button. Hover or click it to open a flyout of every poison, sharpeni
 - **Left-click** an item for your main hand, **right-click** for your off hand.
 - **Right-click the button** to open its settings.
 - A splash bursts from the item you used when it goes on your weapon. Bubbles rise while a poison is on, and sparkles while a stone or oil is.
+- Side weapon bars joined to the button show your off hand (left) and main hand (right), splitting into poison and stone/oil halves when both are on a weapon, and matching your Icon Shape automatically.
 - Items you have applied can glow in the flyout.
 - Drag to reorder the list, and click to hide what you don't want.
 
@@ -39,6 +40,7 @@ Without EllesmereUI, **Shift-drag** the dock button or a restock button to move 
 - **General:** Enable, Hide When None in Bags, Highest Rank Only, Tooltips (Full, Name Only, Off), Icon Shape (Cropped, Square, Circle, Curved Square, Diamond, Hexagon, Portrait, Shield)
 - **Poisons, stones and oils:** order, and which ones to show
 - **Button:** Button Icon (Poisons Skill, Envenomed Blade, Dual Wield, Sharpening Stone, Last Applied, Custom), Button Size, Opacity, Show Only on Mouseover
+- **Weapon Bars:** on/off (on by default), Bar Style (Progress, Solid), Low Warning (min), Poison Bar Color, Stone / Oil Bar Color, Bar Background Color, Bar Outline Color
 - **Flyout:** Flyout Direction (Up, Down, Left, Right), Item Size, Spacing, Flyout Background
 - **Behavior:** Open On (Hover, Click), After a Click (Stay Open, Hide After Leaving), Open Delay, Hide Delay, Close After Use
 - **Animation:** Animation (Instant, Fade, Slide, Fade and Slide, Grow, Cascade), Easing (Linear, Ease Out, Ease In, Ease In Out, Overshoot), Duration, Cascade Delay

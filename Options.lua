@@ -126,6 +126,19 @@ local function DockPage(category)
     Slider("Opacity", "opacity", 0.1, 1, 0.05, "Opacity of the button and flyout. Show Only on Mouseover fades up to this value.")
     Toggle("Show Only on Mouseover", "mouseover", "Keeps the button invisible until the mouse is over it.")
 
+    B.Header("Weapon Bars")
+    local barsOn = function() return Get("weaponBars") end
+    Toggle("Weapon Bars", "weaponBars",
+        "Shows off-hand (left) and main-hand (right) weapon buff bars joined to the button.")
+    Dropdown("Bar Style", "barStyle", D.BAR_STYLES, D.BAR_STYLE_ORDER,
+        "Progress: bars drain as time runs out. Solid: lit while applied, dim when missing.", barsOn)
+    Slider("Low Warning (min)", "barLowMinutes", 0, 15, 1,
+        "Turns red and pulses below this many minutes left. 0 turns it off.", barsOn)
+    Color("Poison Bar Color", "barPoisonColor", nil, barsOn)
+    Color("Stone / Oil Bar Color", "barStoneColor", nil, barsOn)
+    Color("Bar Background Color", "barBgColor", nil, barsOn)
+    Color("Bar Outline Color", "barOutlineColor", nil, barsOn)
+
     B.Header("Flyout")
     Dropdown("Flyout Direction", "direction", D.DIRECTIONS, D.DIRECTION_ORDER)
     Slider("Item Size", "itemSize", 16, 64)

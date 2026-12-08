@@ -45,7 +45,13 @@ local DEFAULTS = {
     glowStyle = "static", glowSpeed = 0.8,
     countSize = 11, countPoint = "BOTTOMRIGHT", countColor = { r = 1, g = 1, b = 1 },
     countOutline = "OUTLINE", countX = 0, countY = 0, glowColor = { r = 0.45, g = 1, b = 0.25, a = 0.8 },
+    weaponBars = true, barStyle = "progress", barLowMinutes = 5,
+    barPoisonColor = { r = 0.45, g = 1, b = 0.25 }, barStoneColor = { r = 1, g = 1, b = 1 },
+    barBgColor = { r = 0.08, g = 0.08, b = 0.08, a = 0.65 },
+    barOutlineColor = { r = 0, g = 0, b = 0, a = 1 },
 }
+local BAR_STYLES = { progress = "Progress", solid = "Solid" }
+local BAR_STYLE_ORDER = { "progress", "solid" }
 local DIRECTIONS = { UP = "Up", DOWN = "Down", LEFT = "Left", RIGHT = "Right" }
 local DIRECTION_ORDER = { "UP", "DOWN", "LEFT", "RIGHT" }
 -- The shapes EllesmereUI's own icon pickers offer; masked ones use its shape art (EllesmereUI.SHAPE_MASKS).
@@ -103,6 +109,12 @@ local MAIN_ICON_FILES = {
 
 local db, main, fly, skin
 local TrackApplied   -- defined with the applied highlight below; opening the flyout calls it
+-- Joined weapon-status bars state & methods (scoped in a do-block below to stay well under Lua's 200-local limit).
+local bars = {
+    sides = {}, anyActive = false, tick = 0,
+    enchants = { MainHand = {}, OffHand = {} },
+    maxDur = { MainHand = {}, OffHand = {} },
+}
 local buttons, items = {}, {}
 local spellItem = {}   -- use spell -> item, for every item seen in your bags
 local itemSpell = {}   -- item -> use spell, the same pairs the other way
@@ -269,14 +281,16 @@ local function FittingDirection(length)
     local dir = Get("direction")
     local l, r, b, t = main:GetLeft(), main:GetRight(), main:GetBottom(), main:GetTop()
     if not l then return dir end
-    local need = length + Get("spacing")
+    local opp = OPPOSITE[dir]
     local room = { LEFT = l, RIGHT = UIParent:GetWidth() - r, DOWN = b, UP = UIParent:GetHeight() - t }
-    if room[dir] < need and room[OPPOSITE[dir]] >= need then return OPPOSITE[dir] end
+    local need = length + Get("spacing") + bars.Outset(dir)
+    local needOpp = length + Get("spacing") + bars.Outset(opp)
+    if room[dir] < need and room[opp] >= needOpp then return opp end
     return dir
 end
 
 local function PlaceFlyout(back)
-    local d, dist = DIR[curDir], Get("spacing") - back
+    local d, dist = DIR[curDir], Get("spacing") + bars.Outset(curDir) - back
     fly:ClearAllPoints()
     fly:SetPoint(d.near, main, d.far, d.x * dist, d.y * dist)
 end
@@ -635,30 +649,550 @@ local EXPIRY_SLACK = 0.2   -- seconds past the soonest expiry for the follow-up 
 local appliedGroups = {}   -- type name -> true while something of that type is on a weapon
 local appliedMain = {}     -- the same for the main hand alone (Effects Only When Applied: Main Hand Only)
 
--- Reads which types are on both hands into appliedGroups, which the highlight and Effects Only When Applied use.
--- It also schedules a read for when the soonest of them runs out.
+-- Reads which types are on both hands into appliedGroups and per-hand timers into bars.enchants.
+-- Restricted slots in combat keep their last known timers so bars keep counting down smoothly.
 local function ReadApplied()
     wipe(appliedGroups)
     wipe(appliedMain)
+    local now = GetTime()
+    local restricted = {}
+    local fresh = { MainHand = {}, OffHand = {} }
     local soonest
-    EachEnchant(function(slot, e)
-        if e and Readable(e.hasEnchant) and Readable(e.enchantIconID) and Readable(e.timeLeft)
-            and e.hasEnchant and e.enchantIconID and type(e.timeLeft) == "number" and e.timeLeft > 0 then
-            for _, g in ipairs(GroupsOfIcon(e.enchantIconID) or {}) do
-                appliedGroups[g.name] = true
-                if slot == "MainHand" then appliedMain[g.name] = true end
+    EachEnchant(function(slot, e, why)
+        if not e then
+            if why == "restricted" then restricted[slot] = true end
+            return
+        end
+        if not (Readable(e.hasEnchant) and Readable(e.timeLeft)) then
+            restricted[slot] = true
+            return
+        end
+        if e.hasEnchant and type(e.timeLeft) == "number" and e.timeLeft > 0 then
+            local sec = e.timeLeft / 1000
+            local matchedKind
+            if Readable(e.enchantIconID) and e.enchantIconID then
+                for _, g in ipairs(GroupsOfIcon(e.enchantIconID) or {}) do
+                    appliedGroups[g.name] = true
+                    if slot == "MainHand" then appliedMain[g.name] = true end
+                    if not matchedKind then matchedKind = g.kind end
+                end
+            end
+            if not matchedKind and Enum.ItemEnchantType and Readable(e.enchantType) then
+                if e.enchantType == Enum.ItemEnchantType.Imbue then
+                    matchedKind = "poison"
+                elseif e.enchantType == Enum.ItemEnchantType.Temporary then
+                    matchedKind = "stone"
+                end
+            end
+            if matchedKind then
+                local prevMax = bars.maxDur[slot][matchedKind]
+                local tier = sec <= 1805 and 1800 or (sec <= 3605 and 3600 or sec)
+                local maxDur = (prevMax and sec <= prevMax + 2) and prevMax or tier
+                bars.maxDur[slot][matchedKind] = maxDur
+                local cur = fresh[slot][matchedKind]
+                if not cur or now + sec > cur.expireAt then
+                    fresh[slot][matchedKind] = { expireAt = now + sec, maxDur = maxDur }
+                end
             end
             soonest = math.min(soonest or e.timeLeft, e.timeLeft)
         end
     end)
-    local at = soonest and GetTime() + soonest / 1000 + EXPIRY_SLACK
+    for _, slot in ipairs(SLOTS) do
+        if restricted[slot] then
+            for kind, info in pairs(bars.enchants[slot]) do
+                if info.expireAt <= now then bars.enchants[slot][kind] = nil end
+            end
+        else
+            wipe(bars.enchants[slot])
+            for kind, info in pairs(fresh[slot]) do bars.enchants[slot][kind] = info end
+            for kind in pairs(bars.maxDur[slot]) do
+                if not fresh[slot][kind] then bars.maxDur[slot][kind] = nil end
+            end
+        end
+    end
+    local at = soonest and now + soonest / 1000 + EXPIRY_SLACK
     if expiryTimer and at and expiryAt and math.abs(at - expiryAt) < EXPIRY_SLACK then return end
     if expiryTimer then expiryTimer:Cancel() end
     expiryAt = at
-    expiryTimer = at and C_Timer.NewTimer(at - GetTime(), function()
+    expiryTimer = at and C_Timer.NewTimer(at - now, function()
         expiryTimer = nil
         readApplied = true
     end) or nil
+end
+
+-- Joined weapon-status bars on the main button: left = main hand, right = off hand.
+-- Straight welded lines on square shapes, curved/contour art on circular and masked shapes.
+do
+    local FISHING_POLE = 20
+    local LOW_COLOR = { r = 1, g = 0.34, b = 0.34 }
+    local TEX_DIR = "Interface\\AddOns\\EllesmerePoisons\\Textures\\bar_"
+    local TEX_SCALE = 1.25
+    -- Welded contour art per masked shape: radial shapes use Cooldown GPU radial sweep; csquare uses vertical slice.
+    local SHAPE_BARS = {
+        circle  = { tex = "circle",  radial = true, outer = 66.9, pTop = 0.0028, pBot = 0.4972 },
+        csquare = { tex = "csquare", yBot = 0.1914, yTop = 0.8086, outer = 66.2 },
+        diamond = { tex = "diamond", radial = true, outer = 68.8, pTop = 0.0325, pBot = 0.4675 },
+        hexagon = { tex = "hexagon", radial = true, outer = 75.0, pTop = 0.0970, pBot = 0.4030 },
+        shield  = { tex = "shield",  radial = true, outer = 60.6, pTop = 0.1390, pBot = 0.4610 },
+    }
+
+    local function HasWeapon(slot)
+        local id = GetInventoryItemID("player", slot)
+        if not id then return false end
+        local _, _, _, equipLoc, _, classID, subClassID = C_Item.GetItemInfoInstant(id)
+        if classID ~= Enum.ItemClass.Weapon or subClassID == FISHING_POLE then return false end
+        return equipLoc ~= "INVTYPE_RANGED" and equipLoc ~= "INVTYPE_RANGEDRIGHT" and equipLoc ~= "INVTYPE_THROWN"
+    end
+    bars.HasWeapon = HasWeapon
+
+    local function ShapeBarSpec(isRight)
+        local shape = Get("shape")
+        if not EUI.SHAPE_MASKS[shape] then return nil end
+        if shape == "portrait" then return not isRight and SHAPE_BARS.circle or nil end
+        return SHAPE_BARS[shape]
+    end
+
+    local function StraightBarWidth(w)
+        return Clamp(math.floor(w * 0.095 + 0.5), 3, 5)
+    end
+
+    -- Outward protrusion past `main`'s edge on `dir`, so the flyout never covers the joined bar.
+    function bars.Outset(dir)
+        if not Get("weaponBars") then return 0 end
+        local w, shape = Get("size"), Get("shape")
+        local mask = EUI.SHAPE_MASKS[shape]
+        if dir == "UP" or dir == "DOWN" then
+            if shape ~= "circle" or not mask then return 0 end
+            if not EUI:IsUnlockModeActive() and not (HasWeapon(16) or HasWeapon(17)) then return 0 end
+            local visible = (128 - 2 * (EUI.SHAPE_INSETS[shape] or 17)) / 128
+            return math.max(0, (SHAPE_BARS.circle.outer / 128) * (w / visible) - w / 2)
+        end
+        if dir ~= "LEFT" and dir ~= "RIGHT" then return 0 end
+        local isRight = dir == "RIGHT"
+        -- Right bar = Main Hand (slot 16), Left bar = Off Hand (slot 17).
+        if not EUI:IsUnlockModeActive() and not HasWeapon(isRight and 16 or 17) then return 0 end
+        local spec = ShapeBarSpec(isRight)
+        if spec then
+            local visible = (128 - 2 * (EUI.SHAPE_INSETS[shape] or 17)) / 128
+            return math.max(0, (spec.outer / 128) * (w / visible) - w / 2)
+        end
+        local bw = StraightBarWidth(w)
+        if mask then
+            local visible = (128 - 2 * (EUI.SHAPE_INSETS[shape] or 17)) / 128
+            local edge = (shape == "portrait" and 53 or 54) / 128 * (w / visible)
+            return math.max(0, edge + bw + 1 - w / 2)
+        end
+        return bw + 1
+    end
+
+    local function MakePulse(target)
+        local ag = target:CreateAnimationGroup()
+        ag:SetLooping("BOUNCE")
+        local a = ag:CreateAnimation("Alpha")
+        a:SetFromAlpha(1)
+        a:SetToAlpha(0.25)
+        a:SetDuration(0.55)
+        a:SetSmoothing("IN_OUT")
+        return ag
+    end
+
+    local function MakeBarSegment(parent, cdLevel)
+        local seg = {}
+        seg.track = parent:CreateTexture(nil, "BORDER")
+        seg.fill = parent:CreateTexture(nil, "ARTWORK")
+        for _, tex in ipairs({ seg.track, seg.fill }) do
+            tex:SetSnapToPixelGrid(false)
+            tex:SetTexelSnappingBias(0)
+        end
+        seg.pulseAnim = MakePulse(seg.fill)
+
+        local cd = CreateFrame("Cooldown", nil, parent, "CooldownFrameTemplate")
+        cd:SetFrameLevel(cdLevel)
+        cd:SetDrawBling(false)
+        cd:SetDrawEdge(false)
+        cd:SetDrawSwipe(true)
+        cd:SetHideCountdownNumbers(true)
+        cd.noCooldownCount = true
+        cd:EnableMouse(false)
+        cd:Hide()
+        seg.cd = cd
+        seg.cdPulseAnim = MakePulse(cd)
+        return seg
+    end
+
+    -- Left bar = Off Hand (slot 17), Right bar = Main Hand (slot 16).
+    local BAR_SIDES = {
+        { slot = "OffHand",  isRight = false },
+        { slot = "MainHand", isRight = true },
+    }
+
+    function bars.Create()
+        local f = CreateFrame("Frame", nil, main)
+        f:SetAllPoints()
+        -- Below main (20) so the icon and its shape border sit cleanly over the inner weld, yet above fly (10).
+        local cdLevel = main:GetFrameLevel() - 1
+        f:SetFrameLevel(cdLevel - 1)
+        f:EnableMouse(false)
+        bars.frame = f
+        for i, def in ipairs(BAR_SIDES) do
+            local side = { slot = def.slot, isRight = def.isRight, segs = {} }
+            side.bg = f:CreateTexture(nil, "BACKGROUND")
+            side.bg:SetSnapToPixelGrid(false)
+            side.bg:SetTexelSnappingBias(0)
+            side.outlineBox = CreateFrame("Frame", nil, f, "BackdropTemplate")
+            side.outlineBox:SetFrameLevel(cdLevel)
+            side.outlineBox:SetBackdrop({ edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+            side.outlineBox:EnableMouse(false)
+            side.outlineBox:Hide()
+            side.seam = f:CreateTexture(nil, "OVERLAY")
+            side.seam:SetSnapToPixelGrid(false)
+            side.seam:SetTexelSnappingBias(0)
+            side.seam:Hide()
+            side.segs[1] = MakeBarSegment(f, cdLevel)
+            side.segs[2] = MakeBarSegment(f, cdLevel)
+            bars.sides[i] = side
+        end
+    end
+
+    local function HideSeg(seg)
+        seg.pulseAnim:Stop()
+        seg.cdPulseAnim:Stop()
+        seg.track:Hide()
+        seg.fill:Hide()
+        seg.cd:Clear()
+        seg.cd:Hide()
+    end
+
+    local function HideSide(side)
+        side.bg:Hide()
+        side.outlineBox:Hide()
+        side.seam:Hide()
+        HideSeg(side.segs[1])
+        HideSeg(side.segs[2])
+    end
+
+    -- Radial GPU sweep segment for circle, diamond, hexagon, shield (true circular progress, no horizontal cut).
+    local function PaintRadialSegment(seg, kind, info, now, solid, lowSec, bgC, texPath, texW, isRight, pStart, pEnd)
+        local left = info and (info.expireAt - now) or 0
+        local active = left > 0
+        local low = active and lowSec > 0 and left <= lowSec
+        local frac = active and (solid and 1 or Clamp(left / (info.maxDur or 1800), 0.04, 1)) or 0
+        local c = low and LOW_COLOR or Get(kind == "stone" and "barStoneColor" or "barPoisonColor")
+        local bgAlpha = bgC.a or 1
+
+        if bgAlpha > 0 then
+            seg.track:SetTexture(texPath, nil, nil, "TRILINEAR")
+            seg.track:SetVertexColor(bgC.r, bgC.g, bgC.b, bgAlpha)
+            seg.track:SetTexCoord(0, 1, 0, 1)
+            seg.track:ClearAllPoints()
+            seg.track:SetPoint("CENTER", main, "CENTER")
+            seg.track:SetSize(texW, texW)
+            seg.track:Show()
+        else
+            seg.track:Hide()
+        end
+
+        if active and frac >= 1 then
+            -- Full / Solid: plain texture avoids any Cooldown end-cap boundary.
+            seg.cdPulseAnim:Stop()
+            seg.cd:Clear()
+            seg.cd:Hide()
+            seg.fill:SetTexture(texPath, nil, nil, "TRILINEAR")
+            seg.fill:SetVertexColor(c.r, c.g, c.b, 1)
+            seg.fill:SetTexCoord(0, 1, 0, 1)
+            seg.fill:ClearAllPoints()
+            seg.fill:SetPoint("CENTER", main, "CENTER")
+            seg.fill:SetSize(texW, texW)
+            seg.fill:Show()
+            if low then
+                if not seg.pulseAnim:IsPlaying() then seg.pulseAnim:Play() end
+            else
+                seg.pulseAnim:Stop()
+                seg.fill:SetAlpha(1)
+            end
+        elseif active then
+            -- Draining: true radial sweep draining downward toward 6 o'clock on both left and right sides.
+            seg.pulseAnim:Stop()
+            seg.fill:Hide()
+            local cd = seg.cd
+            if seg.cdTex ~= texPath then
+                seg.cdTex = texPath
+                cd:SetSwipeTexture(texPath)
+            end
+            cd:ClearAllPoints()
+            cd:SetPoint("CENTER", main, "CENTER")
+            cd:SetSize(texW, texW)
+            cd:SetReverse(not isRight)
+            cd:SetSwipeColor(c.r, c.g, c.b, 1)
+            local pct
+            if isRight then
+                pct = Clamp(pStart + (1 - frac) * (pEnd - pStart), 0.001, 0.998)
+            else
+                pct = Clamp((1 - pEnd) + frac * (pEnd - pStart), 0.001, 0.998)
+            end
+            cd:Show()
+            cd:Pause()
+            cd:SetCooldown(now - 100 * pct, 100)
+            if low then
+                if not seg.cdPulseAnim:IsPlaying() then seg.cdPulseAnim:Play() end
+            else
+                seg.cdPulseAnim:Stop()
+                cd:SetAlpha(1)
+            end
+        else
+            seg.pulseAnim:Stop()
+            seg.cdPulseAnim:Stop()
+            seg.fill:Hide()
+            seg.cd:Clear()
+            seg.cd:Hide()
+        end
+        return active
+    end
+
+    -- Vertical segment for straight bars (none, cropped, square, portrait-right) and csquare.
+    local function PaintVerticalSegment(seg, kind, info, now, solid, lowSec, bgC, isShaped, texPath, u1, u2, x1, x2, y1, y2, texW, f1, f2)
+        seg.cdPulseAnim:Stop()
+        seg.cd:Clear()
+        seg.cd:Hide()
+        local left = info and (info.expireAt - now) or 0
+        local active = left > 0
+        local low = active and lowSec > 0 and left <= lowSec
+        local frac = active and (solid and 1 or Clamp(left / (info.maxDur or 1800), 0.06, 1)) or 0
+        local c = low and LOW_COLOR or Get(kind == "stone" and "barStoneColor" or "barPoisonColor")
+        local bgAlpha = bgC.a or 1
+
+        if isShaped then
+            if bgAlpha > 0 then
+                seg.track:SetTexture(texPath, nil, nil, "TRILINEAR")
+                seg.track:SetVertexColor(bgC.r, bgC.g, bgC.b, bgAlpha)
+                seg.track:ClearAllPoints()
+                seg.track:SetPoint("BOTTOMLEFT", main, "CENTER", -texW / 2, -texW / 2 + f1 * texW)
+                seg.track:SetPoint("TOPRIGHT", main, "CENTER", texW / 2, -texW / 2 + f2 * texW)
+                seg.track:SetTexCoord(u1, u2, 1 - f2, 1 - f1)
+                seg.track:Show()
+            else
+                seg.track:Hide()
+            end
+            if active then
+                local fTop = f1 + (f2 - f1) * frac
+                seg.fill:SetTexture(texPath, nil, nil, "TRILINEAR")
+                seg.fill:SetVertexColor(c.r, c.g, c.b, 1)
+                seg.fill:ClearAllPoints()
+                seg.fill:SetPoint("BOTTOMLEFT", main, "CENTER", -texW / 2, -texW / 2 + f1 * texW)
+                seg.fill:SetPoint("TOPRIGHT", main, "CENTER", texW / 2, -texW / 2 + fTop * texW)
+                seg.fill:SetTexCoord(u1, u2, 1 - fTop, 1 - f1)
+                seg.fill:Show()
+            else
+                seg.fill:Hide()
+            end
+        else
+            if bgAlpha > 0 then
+                seg.track:SetColorTexture(bgC.r, bgC.g, bgC.b, bgAlpha)
+                seg.track:SetVertexColor(1, 1, 1, 1)
+                seg.track:SetTexCoord(0, 1, 0, 1)
+                seg.track:ClearAllPoints()
+                seg.track:SetPoint("BOTTOMLEFT", main, "CENTER", x1, y1)
+                seg.track:SetPoint("TOPRIGHT", main, "CENTER", x2, y2)
+                seg.track:Show()
+            else
+                seg.track:Hide()
+            end
+            if active then
+                local fillTop = y1 + math.max(2, (y2 - y1) * frac)
+                seg.fill:SetColorTexture(1, 1, 1, 1)
+                seg.fill:SetVertexColor(c.r, c.g, c.b, 1)
+                seg.fill:SetTexCoord(0, 1, 0, 1)
+                seg.fill:ClearAllPoints()
+                seg.fill:SetPoint("BOTTOMLEFT", main, "CENTER", x1, y1)
+                seg.fill:SetPoint("TOPRIGHT", main, "CENTER", x2, math.min(y2, fillTop))
+                seg.fill:Show()
+            else
+                seg.fill:Hide()
+            end
+        end
+
+        if low then
+            if not seg.pulseAnim:IsPlaying() then seg.pulseAnim:Play() end
+        else
+            seg.pulseAnim:Stop()
+            seg.fill:SetAlpha(1)
+        end
+        return active
+    end
+
+    function bars.Update()
+        if not bars.frame then return end
+        if not Get("weaponBars") or not main:IsShown() then
+            bars.frame:Hide()
+            bars.anyActive = false
+            for i = 1, 2 do HideSide(bars.sides[i]) end
+            return
+        end
+        bars.frame:Show()
+        local unlock = EUI:IsUnlockModeActive()
+        local realMH, realOH = HasWeapon(16), HasWeapon(17)
+        bars.lastMH, bars.lastOH = realMH, realOH
+        local hasMH, hasOH = unlock or realMH, unlock or realOH
+        local solid = Get("barStyle") == "solid"
+        local lowSec = Get("barLowMinutes") * 60
+        local bgC, outC = Get("barBgColor"), Get("barOutlineColor")
+        local outAlpha = outC.a or 1
+        local w, shape = main:GetWidth(), Get("shape")
+        if not w or w <= 0 then w = Get("size") end
+        local mask = EUI.SHAPE_MASKS[shape]
+        local now = GetTime()
+        local anyActive = false
+
+        for i = 1, 2 do
+            local side = bars.sides[i]
+            local isRight = side.isRight
+            local showSide = side.slot == "MainHand" and hasMH or (side.slot == "OffHand" and hasOH)
+            if not showSide then
+                HideSide(side)
+            else
+                local spec = ShapeBarSpec(isRight)
+                local ench = bars.enchants[side.slot]
+                -- Per-hand split: only split a side into 2 when BOTH a poison and a stone/oil are on that weapon.
+                local hasP, hasS = ench.poison ~= nil, ench.stone ~= nil
+                local split = hasP and hasS
+                local singleKind = (hasS and not hasP) and "stone" or "poison"
+
+                if spec and spec.radial then
+                    side.outlineBox:Hide()
+                    local visible = (128 - 2 * (EUI.SHAPE_INSETS[shape] or 17)) / 128
+                    local texW = (w / visible) * TEX_SCALE
+                    local u1, u2 = isRight and 1 or 0, isRight and 0 or 1
+                    local sideKey = isRight and "r" or "l"
+                    if outAlpha > 0 then
+                        side.bg:SetTexture(TEX_DIR .. spec.tex .. "_bg.png", nil, nil, "TRILINEAR")
+                        side.bg:SetVertexColor(outC.r, outC.g, outC.b, outAlpha)
+                        side.bg:SetTexCoord(u1, u2, 0, 1)
+                        side.bg:ClearAllPoints()
+                        side.bg:SetPoint("CENTER", main, "CENTER")
+                        side.bg:SetSize(texW, texW)
+                        side.bg:Show()
+                    else
+                        side.bg:Hide()
+                    end
+                    if split then
+                        local topTex = TEX_DIR .. spec.tex .. "_fill_t" .. sideKey .. ".png"
+                        local botTex = TEX_DIR .. spec.tex .. "_fill_b" .. sideKey .. ".png"
+                        if PaintRadialSegment(side.segs[1], "stone", ench.stone, now, solid, lowSec, bgC,
+                            botTex, texW, isRight, 0.25, spec.pBot) then anyActive = true end
+                        if PaintRadialSegment(side.segs[2], "poison", ench.poison, now, solid, lowSec, bgC,
+                            topTex, texW, isRight, spec.pTop, 0.25) then anyActive = true end
+                        if outAlpha > 0 then
+                            side.seam:SetTexture(TEX_DIR .. spec.tex .. "_seam.png", nil, nil, "TRILINEAR")
+                            side.seam:SetVertexColor(outC.r, outC.g, outC.b, outAlpha)
+                            side.seam:SetTexCoord(u1, u2, 0, 1)
+                            side.seam:ClearAllPoints()
+                            side.seam:SetPoint("CENTER", main, "CENTER")
+                            side.seam:SetSize(texW, texW)
+                            side.seam:Show()
+                        else
+                            side.seam:Hide()
+                        end
+                    else
+                        side.seam:Hide()
+                        local fullTex = TEX_DIR .. spec.tex .. "_fill_" .. sideKey .. ".png"
+                        if PaintRadialSegment(side.segs[1], singleKind, ench[singleKind], now, solid, lowSec, bgC,
+                            fullTex, texW, isRight, spec.pTop, spec.pBot) then anyActive = true end
+                        HideSeg(side.segs[2])
+                    end
+                elseif spec then
+                    side.outlineBox:Hide()
+                    local visible = (128 - 2 * (EUI.SHAPE_INSETS[shape] or 17)) / 128
+                    local texW = (w / visible) * TEX_SCALE
+                    local u1, u2 = isRight and 1 or 0, isRight and 0 or 1
+                    local fillTex = TEX_DIR .. spec.tex .. "_fill.png"
+                    if outAlpha > 0 then
+                        side.bg:SetTexture(TEX_DIR .. spec.tex .. "_bg.png", nil, nil, "TRILINEAR")
+                        side.bg:SetVertexColor(outC.r, outC.g, outC.b, outAlpha)
+                        side.bg:SetTexCoord(u1, u2, 0, 1)
+                        side.bg:ClearAllPoints()
+                        side.bg:SetPoint("CENTER", main, "CENTER")
+                        side.bg:SetSize(texW, texW)
+                        side.bg:Show()
+                    else
+                        side.bg:Hide()
+                    end
+                    if split then
+                        local yMid = (spec.yBot + spec.yTop) / 2
+                        local halfSeam = math.max(0.55, texW * 0.0075) / texW
+                        if PaintVerticalSegment(side.segs[1], "stone", ench.stone, now, solid, lowSec, bgC, true, fillTex, u1, u2,
+                            0, 0, 0, 0, texW, spec.yBot, yMid - halfSeam) then anyActive = true end
+                        if PaintVerticalSegment(side.segs[2], "poison", ench.poison, now, solid, lowSec, bgC, true, fillTex, u1, u2,
+                            0, 0, 0, 0, texW, yMid + halfSeam, spec.yTop) then anyActive = true end
+                        if outAlpha > 0 then
+                            local f1, f2 = yMid - halfSeam, yMid + halfSeam
+                            side.seam:SetTexture(fillTex, nil, nil, "TRILINEAR")
+                            side.seam:SetVertexColor(outC.r, outC.g, outC.b, outAlpha)
+                            side.seam:ClearAllPoints()
+                            side.seam:SetPoint("BOTTOMLEFT", main, "CENTER", -texW / 2, -texW / 2 + f1 * texW)
+                            side.seam:SetPoint("TOPRIGHT", main, "CENTER", texW / 2, -texW / 2 + f2 * texW)
+                            side.seam:SetTexCoord(u1, u2, 1 - f2, 1 - f1)
+                            side.seam:Show()
+                        else
+                            side.seam:Hide()
+                        end
+                    else
+                        side.seam:Hide()
+                        if PaintVerticalSegment(side.segs[1], singleKind, ench[singleKind], now, solid, lowSec, bgC, true, fillTex, u1, u2,
+                            0, 0, 0, 0, texW, spec.yBot, spec.yTop) then anyActive = true end
+                        HideSeg(side.segs[2])
+                    end
+                else
+                    side.bg:Hide()
+                    local bw = StraightBarWidth(w)
+                    local edge, yHalf
+                    if mask then
+                        local visible = (128 - 2 * (EUI.SHAPE_INSETS[shape] or 17)) / 128
+                        local iconW = w / visible
+                        edge = (shape == "portrait" and 53 or 54) / 128 * iconW
+                        yHalf = edge
+                    else
+                        edge = w / 2
+                        yHalf = w / 2
+                    end
+                    local x1 = isRight and edge or -(edge + bw)
+                    local x2 = isRight and (edge + bw) or -edge
+                    if outAlpha > 0 then
+                        side.outlineBox:ClearAllPoints()
+                        side.outlineBox:SetPoint("BOTTOMLEFT", main, "CENTER", x1 - 1, -yHalf)
+                        side.outlineBox:SetPoint("TOPRIGHT", main, "CENTER", x2 + 1, yHalf)
+                        side.outlineBox:SetBackdropBorderColor(outC.r, outC.g, outC.b, outAlpha)
+                        side.outlineBox:Show()
+                    else
+                        side.outlineBox:Hide()
+                    end
+                    local yBot, yTop = -yHalf + 1, yHalf - 1
+                    if split then
+                        if PaintVerticalSegment(side.segs[1], "stone", ench.stone, now, solid, lowSec, bgC, false, nil, 0, 1,
+                            x1, x2, yBot, -0.5) then anyActive = true end
+                        if PaintVerticalSegment(side.segs[2], "poison", ench.poison, now, solid, lowSec, bgC, false, nil, 0, 1,
+                            x1, x2, 0.5, yTop) then anyActive = true end
+                        if outAlpha > 0 then
+                            side.seam:SetColorTexture(outC.r, outC.g, outC.b, outAlpha)
+                            side.seam:SetVertexColor(1, 1, 1, 1)
+                            side.seam:SetTexCoord(0, 1, 0, 1)
+                            side.seam:ClearAllPoints()
+                            side.seam:SetPoint("BOTTOMLEFT", main, "CENTER", x1, -0.5)
+                            side.seam:SetPoint("TOPRIGHT", main, "CENTER", x2, 0.5)
+                            side.seam:Show()
+                        else
+                            side.seam:Hide()
+                        end
+                    else
+                        side.seam:Hide()
+                        if PaintVerticalSegment(side.segs[1], singleKind, ench[singleKind], now, solid, lowSec, bgC, false, nil, 0, 1,
+                            x1, x2, yBot, yTop) then anyActive = true end
+                        HideSeg(side.segs[2])
+                    end
+                end
+            end
+        end
+        bars.anyActive = anyActive
+    end
 end
 
 -- Its own glow rather than EllesmereUI.Glows, which is not part of EllesmereUI's plugin API.
@@ -725,9 +1259,10 @@ local MOUSEOVER_FADE = 0.2   -- seconds for the mouseover-only button to fade in
 
 -- Returns false when nothing reads the result right now.
 TrackApplied = function()
-    if not (fly:IsShown() or (Get("fx") and Get("bubblesOnApplied"))) then return false end
+    if not (fly:IsShown() or Get("weaponBars") or (Get("fx") and Get("bubblesOnApplied"))) then return false end
     ReadApplied()
     if fly:IsShown() then UpdateApplied() end
+    bars.Update()
     local poison, stone = false, false
     for name in pairs(Get("appliedHand") == "main" and appliedMain or appliedGroups) do
         if GROUP_BY_NAME[name].kind == "poison" then poison = true else stone = true end
@@ -744,7 +1279,14 @@ end
 local function Tick(_, elapsed)
     if readApplied then
         readApplied = false
+        bars.tick = 0
         TrackApplied()
+    elseif bars.anyActive and Get("weaponBars") then
+        bars.tick = bars.tick + elapsed
+        if bars.tick >= 1 then
+            bars.tick = 0
+            bars.Update()
+        end
     end
     local over = OverDock()
     -- Alpha is not protected, so the mouseover fade keeps working in combat.
@@ -868,6 +1410,7 @@ local function ApplyMain(n)
     main.icon:SetTexture(MainIconTexture())
     if InCombatLockdown() and main:IsProtected() then
         ApplyShape(main)
+        bars.Update()
         return
     end
     main:SetSize(Get("size"), Get("size"))
@@ -879,6 +1422,7 @@ local function ApplyMain(n)
     local wasShown = main:IsShown()
     main:SetShown(DockVisible(n))
     if not main:IsShown() then hovering = false end
+    bars.Update()
     if main:IsShown() == wasShown then return end
     SyncBubbles()
     if main:IsShown() then readApplied = true end
@@ -1104,6 +1648,7 @@ local function CreateDock()
     end)
     main:SetScript("OnUpdate", Tick)   -- runs exactly while the dock shows
     SetupCombatOpen()
+    bars.Create()
     CreateFx()
     SavedPoint()
     Refresh(true)   -- forced: an empty first list would otherwise leave the button unsized
@@ -1371,7 +1916,7 @@ local function BuildEditor(parent, y) return editor.Build(parent, y) end
 
 local LAYOUT_KEYS = {
     enabled = true, hideEmpty = true, size = true, itemSize = true, spacing = true, direction = true, shape = true,
-    background = true, mainIcon = true, customIcon = true, animation = true,
+    background = true, mainIcon = true, customIcon = true, animation = true, weaponBars = true,
 }
 local COUNT_KEYS = {
     showCount = true, countSize = true, countPoint = true, countColor = true, countOutline = true, countX = true, countY = true,
@@ -1380,6 +1925,10 @@ local FX_KEYS = {
     fx = true, bubblesOnHover = true, bubblesOnApplied = true, appliedHand = true, bubbleColor = true, sparkleColor = true, mouseover = true,
 }
 local GLOW_KEYS = { applied = true, glowColor = true, glowStyle = true, glowSpeed = true }
+local BAR_KEYS = {
+    weaponBars = true, barStyle = true, barLowMinutes = true,
+    barPoisonColor = true, barStoneColor = true, barBgColor = true, barOutlineColor = true,
+}
 
 local function Set(key, value)
     if not main then return end   -- not built yet: a reload in combat builds the dock once combat ends
@@ -1389,6 +1938,10 @@ local function Set(key, value)
     if FX_KEYS[key] or key == "enabled" then
         readApplied = true
         SyncBubbles()
+    end
+    if BAR_KEYS[key] then
+        if key == "weaponBars" and value then readApplied = true end
+        bars.Update()
     end
     if GLOW_KEYS[key] and fly:IsShown() then UpdateApplied() end
 end
@@ -1456,6 +2009,22 @@ local function BuildPage(_, parent, yOffset)
     Row(Slider("Button Size", "size", SIZE_MIN, SIZE_MAX),
         Slider("Opacity", "opacity", 0.1, 1, 0.05, "Opacity of the button and flyout. Show Only on Mouseover fades up to this value."))
     Row(Toggle("Show Only on Mouseover", "mouseover", "Keeps the button invisible until the mouse is over it."), nil)
+
+    Header("WEAPON BARS")
+    local barsOff = function() return not Get("weaponBars") end
+    local barsWhy = "Weapon Bars"
+    Row(Toggle("Weapon Bars", "weaponBars",
+            "Shows off-hand (left) and main-hand (right) weapon buff bars joined to the button."),
+        Dropdown("Bar Style", "barStyle", BAR_STYLES, BAR_STYLE_ORDER,
+            "Progress: bars drain as time runs out. Solid: lit while applied, dim when missing.", barsOff, barsWhy))
+    Row(Slider("Low Warning (min)", "barLowMinutes", 0, 15, 1,
+            "Turns red and pulses below this many minutes left. 0 turns it off.", barsOff, barsWhy), nil)
+    Row(Color("Poison Bar Color", "barPoisonColor", false, nil, barsOff, barsWhy),
+        Color("Stone / Oil Bar Color", "barStoneColor", false, nil, barsOff, barsWhy))
+    Row(Color("Bar Background Color", "barBgColor", true,
+            "Background behind the weapon bars. Alpha 0 makes it transparent.", barsOff, barsWhy),
+        Color("Bar Outline Color", "barOutlineColor", true,
+            "Outline around the weapon bars. Alpha 0 hides it.", barsOff, barsWhy))
 
     Header("FLYOUT")
     Row(Dropdown("Flyout Direction", "direction", DIRECTIONS, DIRECTION_ORDER),
@@ -1549,6 +2118,7 @@ ns.Dock = {
     GLOW_STYLES = GLOW_STYLES, GLOW_STYLE_ORDER = GLOW_STYLE_ORDER, COUNT_POINTS = COUNT_POINTS,
     COUNT_POINT_ORDER = COUNT_POINT_ORDER, OUTLINES = OUTLINES, OUTLINE_ORDER = OUTLINE_ORDER,
     APPLIED_HANDS = APPLIED_HANDS, APPLIED_HAND_ORDER = APPLIED_HAND_ORDER,
+    BAR_STYLES = BAR_STYLES, BAR_STYLE_ORDER = BAR_STYLE_ORDER,
 }
 
 EUI.RegisterPlugin(ADDON, {
@@ -1565,6 +2135,7 @@ EUI.RegisterPlugin(ADDON, {
             db.restock = restock
             InvalidateOrder()
             if main then SavedPoint() end
+            readApplied = true
             Refresh(true)
             RefreshEditor()
             SyncBubbles()
@@ -1666,6 +2237,10 @@ events:SetScript("OnEvent", function(_, event, arg, castGUID, spellID)
         end
     elseif event == "WEAPON_ENCHANT_CHANGED" or event == "UNIT_INVENTORY_CHANGED" then
         readApplied = true
+        if event == "UNIT_INVENTORY_CHANGED" and Get("weaponBars")
+            and (bars.HasWeapon(16) ~= bars.lastMH or bars.HasWeapon(17) ~= bars.lastOH) then
+            Layout()
+        end
     elseif event == "UNIT_SPELLCAST_INTERRUPTED" or event == "UNIT_SPELLCAST_FAILED" then
         if Readable(castGUID) and castGUID == dockCastGUID then dockCastGUID = nil end
         if Readable(spellID) and spellID == dockClickedSpell then dockClickedAt, dockClickedSpell = -math.huge, nil end
