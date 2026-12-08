@@ -45,7 +45,7 @@ local DEFAULTS = {
     glowStyle = "static", glowSpeed = 0.8,
     countSize = 11, countPoint = "BOTTOMRIGHT", countColor = { r = 1, g = 1, b = 1 },
     countOutline = "OUTLINE", countX = 0, countY = 0, glowColor = { r = 0.45, g = 1, b = 0.25, a = 0.8 },
-    weaponBars = true, barStyle = "progress", barLowMinutes = 5,
+    weaponBars = true, barSwapSides = false, barStyle = "progress", barLowMinutes = 5,
     barPoisonColor = { r = 0.45, g = 1, b = 0.25 }, barStoneColor = { r = 1, g = 1, b = 1 },
     barBgColor = { r = 0.08, g = 0.08, b = 0.08, a = 0.65 },
     barOutlineColor = { r = 0, g = 0, b = 0, a = 1 },
@@ -752,7 +752,7 @@ local function ReadApplied()
     end) or nil
 end
 
--- Joined weapon-status bars on the main button: left = main hand, right = off hand.
+-- Joined weapon-status bars on the main button: right = main hand, left = off hand (reversed when barSwapSides is set).
 -- Straight welded lines on square shapes, curved/contour art on circular and masked shapes.
 do
     local FISHING_POLE = 20
@@ -801,8 +801,8 @@ do
         end
         if dir ~= "LEFT" and dir ~= "RIGHT" then return 0 end
         local isRight = dir == "RIGHT"
-        -- Right bar = Main Hand (slot 16), Left bar = Off Hand (slot 17).
-        if not EUI:IsUnlockModeActive() and not HasWeapon(isRight and 16 or 17) then return 0 end
+        -- Default: Right = Main Hand (slot 16), Left = Off Hand (slot 17); reversed when barSwapSides is set.
+        if not EUI:IsUnlockModeActive() and not HasWeapon((isRight ~= Get("barSwapSides")) and 16 or 17) then return 0 end
         local spec = ShapeBarSpec(isRight)
         if spec then
             local visible = (128 - 2 * (EUI.SHAPE_INSETS[shape] or 17)) / 128
@@ -852,10 +852,10 @@ do
         return seg
     end
 
-    -- Left bar = Off Hand (slot 17), Right bar = Main Hand (slot 16).
+    -- Physical bar sides: 1 = left, 2 = right; which weapon each side tracks depends on barSwapSides.
     local BAR_SIDES = {
-        { slot = "OffHand",  isRight = false },
-        { slot = "MainHand", isRight = true },
+        { isRight = false },
+        { isRight = true },
     }
 
     function bars.Create()
@@ -867,7 +867,7 @@ do
         f:EnableMouse(false)
         bars.frame = f
         for i, def in ipairs(BAR_SIDES) do
-            local side = { slot = def.slot, isRight = def.isRight, segs = {} }
+            local side = { isRight = def.isRight, segs = {} }
             side.bg = f:CreateTexture(nil, "BACKGROUND")
             side.bg:SetSnapToPixelGrid(false)
             side.bg:SetTexelSnappingBias(0)
@@ -1073,17 +1073,19 @@ do
         if not w or w <= 0 then w = Get("size") end
         local mask = EUI.SHAPE_MASKS[shape]
         local now = GetTime()
+        local swap = Get("barSwapSides")
         local anyActive = false
 
         for i = 1, 2 do
             local side = bars.sides[i]
             local isRight = side.isRight
-            local showSide = side.slot == "MainHand" and hasMH or (side.slot == "OffHand" and hasOH)
+            local slot = (isRight ~= swap) and "MainHand" or "OffHand"
+            local showSide = slot == "MainHand" and hasMH or (slot == "OffHand" and hasOH)
             if not showSide then
                 HideSide(side)
             else
                 local spec = ShapeBarSpec(isRight)
-                local ench = bars.enchants[side.slot]
+                local ench = bars.enchants[slot]
                 -- Per-hand split: only split a side into 2 when BOTH a poison and a stone/oil are on that weapon.
                 local hasP, hasS = ench.poison ~= nil, ench.stone ~= nil
                 local split = hasP and hasS
@@ -1948,7 +1950,7 @@ local function BuildEditor(parent, y) return editor.Build(parent, y) end
 
 local LAYOUT_KEYS = {
     enabled = true, hideEmpty = true, size = true, itemSize = true, spacing = true, direction = true, shape = true,
-    background = true, mainIcon = true, customIcon = true, animation = true, weaponBars = true,
+    background = true, mainIcon = true, customIcon = true, animation = true, weaponBars = true, barSwapSides = true,
 }
 local COUNT_KEYS = {
     showCount = true, countSize = true, countPoint = true, countColor = true, countOutline = true, countX = true, countY = true,
@@ -1958,7 +1960,7 @@ local FX_KEYS = {
 }
 local GLOW_KEYS = { applied = true, glowColor = true, glowStyle = true, glowSpeed = true }
 local BAR_KEYS = {
-    weaponBars = true, barStyle = true, barLowMinutes = true,
+    weaponBars = true, barSwapSides = true, barStyle = true, barLowMinutes = true,
     barPoisonColor = true, barStoneColor = true, barBgColor = true, barOutlineColor = true,
 }
 
@@ -2049,8 +2051,10 @@ local function BuildPage(_, parent, yOffset)
             "Shows off-hand (left) and main-hand (right) weapon buff bars joined to the button."),
         Dropdown("Bar Style", "barStyle", BAR_STYLES, BAR_STYLE_ORDER,
             "Progress: bars drain as time runs out. Solid: lit while applied, dim when missing.", barsOff, barsWhy))
-    Row(Slider("Low Warning (min)", "barLowMinutes", 0, 15, 1,
-            "Turns red and pulses below this many minutes left. 0 turns it off.", barsOff, barsWhy), nil)
+    Row(Toggle("Swap Sides", "barSwapSides",
+            "Puts the main-hand bar on the left and the off-hand bar on the right.", barsOff, barsWhy),
+        Slider("Low Warning (min)", "barLowMinutes", 0, 15, 1,
+            "Turns red and pulses below this many minutes left. 0 turns it off.", barsOff, barsWhy))
     Row(Color("Poison Bar Color", "barPoisonColor", false, nil, barsOff, barsWhy),
         Color("Stone / Oil Bar Color", "barStoneColor", false, nil, barsOff, barsWhy))
     Row(Color("Bar Background Color", "barBgColor", true,

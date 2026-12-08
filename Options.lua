@@ -132,6 +132,8 @@ local function DockPage(category)
         "Shows off-hand (left) and main-hand (right) weapon buff bars joined to the button.")
     Dropdown("Bar Style", "barStyle", D.BAR_STYLES, D.BAR_STYLE_ORDER,
         "Progress: bars drain as time runs out. Solid: lit while applied, dim when missing.", barsOn)
+    Toggle("Swap Sides", "barSwapSides",
+        "Puts the main-hand bar on the left and the off-hand bar on the right.", barsOn)
     Slider("Low Warning (min)", "barLowMinutes", 0, 15, 1,
         "Turns red and pulses below this many minutes left. 0 turns it off.", barsOn)
     Color("Poison Bar Color", "barPoisonColor", nil, barsOn)
