@@ -17,8 +17,8 @@ local GROUPS = {
     { name = "Crippling Poison", kind = "poison", 3775, 3776 },
     { name = "Mind-numbing Poison", kind = "poison", 5237, 6951, 9186 },
     { name = "Wound Poison", kind = "poison", 10918, 10920, 10921, 10922 },
-    { name = "Sharpening Stone", kind = "stone", 2862, 287978, 2863, 2871, 7964, 12404 },
-    { name = "Weightstone", kind = "stone", 3239, 3240, 3241, 7965, 12643 },
+    { name = "Sharpening Stone", kind = "stone", weapon = "bladed", 2862, 287978, 2863, 2871, 7964, 12404 },
+    { name = "Weightstone", kind = "stone", weapon = "blunt", 3239, 3240, 3241, 7965, 12643 },
     { name = "Elemental Sharpening Stone", kind = "stone", 18262, 287980 },
     { name = "Wizard Oil", kind = "stone", 20744, 20746, 287979, 20750, 20749 },
     { name = "Mana Oil", kind = "stone", 20745, 20747, 20748 },
@@ -238,12 +238,44 @@ local function StyleCounts(textOnly)
     end
 end
 
+-- Equipped melee weapon categories (for sharpening stone = bladed vs weightstone = blunt filtering).
+local function EquippedWeaponKinds()
+    local bladed, blunt = false, false
+    local W = Enum and Enum.ItemWeaponSubclass
+    local weaponClass = (Enum and Enum.ItemClass and Enum.ItemClass.Weapon) or 2
+    for slot = 16, 17 do
+        local id = GetInventoryItemID("player", slot)
+        if id then
+            local _, _, _, equipLoc, _, classID, sub = C_Item.GetItemInfoInstant(id)
+            if classID == weaponClass and equipLoc ~= "INVTYPE_SHIELD" and equipLoc ~= "INVTYPE_HOLDABLE" and sub then
+                if W then
+                    if sub == W.Axe1H or sub == W.Axe2H or sub == W.Sword1H or sub == W.Sword2H
+                        or sub == W.Dagger or sub == W.Polearm or sub == W.Warglaive then
+                        bladed = true
+                    elseif sub == W.Mace1H or sub == W.Mace2H or sub == W.Staff or sub == W.Unarmed then
+                        blunt = true
+                    end
+                elseif sub == 0 or sub == 1 or sub == 6 or sub == 7 or sub == 8 or sub == 9 or sub == 15 then
+                    bladed = true
+                elseif sub == 4 or sub == 5 or sub == 10 or sub == 13 then
+                    blunt = true
+                end
+            end
+        end
+    end
+    return bladed, blunt
+end
+
 local function Collect()
     wipe(items)
     wipe(ownedGroup)
     local highest = Get("highestOnly")
+    local hasBladed, hasBlunt = EquippedWeaponKinds()
     for _, group in ipairs(Ordered()) do
         local listed, hidden = false, IsHidden(group)
+        local fitsWeapon = not group.weapon
+            or (group.weapon == "bladed" and hasBladed)
+            or (group.weapon == "blunt" and hasBlunt)
         for i = #group, 1, -1 do
             local id = group[i]
             if C_Item.GetItemCount(id) > 0 then
@@ -255,7 +287,7 @@ local function Collect()
                     requested[id] = true
                     C_Item.RequestLoadItemDataByID(id)
                 end
-                if not hidden and not (highest and listed) then
+                if not hidden and fitsWeapon and not (highest and listed) then
                     items[#items + 1] = id
                     listed = true
                 end
@@ -2237,9 +2269,10 @@ events:SetScript("OnEvent", function(_, event, arg, castGUID, spellID)
         end
     elseif event == "WEAPON_ENCHANT_CHANGED" or event == "UNIT_INVENTORY_CHANGED" then
         readApplied = true
-        if event == "UNIT_INVENTORY_CHANGED" and Get("weaponBars")
-            and (bars.HasWeapon(16) ~= bars.lastMH or bars.HasWeapon(17) ~= bars.lastOH) then
-            Layout()
+        if event == "UNIT_INVENTORY_CHANGED" then
+            local weaponsChanged = Get("weaponBars")
+                and (bars.HasWeapon(16) ~= bars.lastMH or bars.HasWeapon(17) ~= bars.lastOH)
+            Refresh(weaponsChanged)
         end
     elseif event == "UNIT_SPELLCAST_INTERRUPTED" or event == "UNIT_SPELLCAST_FAILED" then
         if Readable(castGUID) and castGUID == dockCastGUID then dockCastGUID = nil end

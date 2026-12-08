@@ -504,15 +504,20 @@ local function CraftSplash(name)
     if b then ns.Burst(droplets, b, c, c.a or 1) end
 end
 
+local bubbleGen = 0
+
 local function CraftBubbles(name)
     local b, c = EffectTarget(name)
     if not b then return end
+    bubbleGen = bubbleGen + 1
+    local gen = bubbleGen
     for i, f in ipairs(bubbles) do
-        f.ag:Stop()
-        f.tex:SetVertexColor(c.r, c.g, c.b)
-        f.tex:SetAlpha(c.a or 1)
         C_Timer.After((i - 1) * BUBBLE_STAGGER, function()
-            if b:IsVisible() then ns.LaunchBubble(f, b) end
+            if gen ~= bubbleGen or not b:IsVisible() then return end
+            f.ag:Stop()
+            f.tex:SetVertexColor(c.r, c.g, c.b)
+            f.tex:SetAlpha(c.a or 1)
+            ns.LaunchBubble(f, b)
         end)
     end
 end
@@ -758,10 +763,14 @@ events:SetScript("OnEvent", function(_, event, recipeID, _, spellID)
         -- The craft's own cast: a refused craft followed by some other cast must not count as started.
         -- A spell ID hidden as a secret value cannot be compared; that cast follows the craft just sent, so it counts.
         local secret = issecretvalue and issecretvalue(spellID)
-        if crafting and not castStarted and (secret or spellID == craftRecipe) then
-            castStarted = true
-            ready[craftName] = nil
+        if crafting and (secret or spellID == craftRecipe) then
+            if not castStarted then
+                castStarted = true
+                ready[craftName] = nil
+            end
             CraftBubbles(craftName)
+        elseif not secret and NAME_OF_RECIPE[spellID] then
+            CraftBubbles(NAME_OF_RECIPE[spellID])
         end
         Relabel()   -- any cast makes clicks wait, so an open tooltip says so
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
@@ -781,10 +790,14 @@ events:SetScript("OnEvent", function(_, event, recipeID, _, spellID)
             or (mine and castStarted and (event ~= "UNIT_SPELLCAST_STOP" or C_TradeSkillUI.GetRemainingRecasts() == 0))
         if crafting and ends then
             crafting = false
+            if event == "UNIT_SPELLCAST_INTERRUPTED" or event == "UNIT_SPELLCAST_FAILED" then
+                bubbleGen = bubbleGen + 1
+            end
             Settle()
         elseif crafting and mine and not castStarted and event == "UNIT_SPELLCAST_FAILED" then
             -- Refused before it cast (moving, cooldown): no need to wait out START_WAIT. The glow stays for another click.
             crafting = false
+            bubbleGen = bubbleGen + 1
             Say(Lf("The %s craft did not start. Click it again to craft.", L(craftName)))
         end
         Relabel()
