@@ -52,7 +52,7 @@ Without EllesmereUI, **Shift-drag** the dock button or a restock button to move 
 - **Enable**
 - **Buttons:** order, and which ones to show
 - **Targets:** a target for each poison you have learned, plus Flash Powder
-- **Layout:** Layout (vertical or horizontal), Icon Shape, Button Size, Spacing, Background
+- **Layout:** Layout (vertical or horizontal), Icon Shape, Button Size, Spacing, Background. With Keep or Toss Forever's merchant tab on in its Blizzard look, the buttons become matching side tabs below it while at their default spot
 - **Numbers:** Number Size, Number Outline, Target Color
 - **Effects:** Crafting Effects (bubbles while a poison crafts, droplets for each one made)
 

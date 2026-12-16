@@ -154,7 +154,7 @@ local function ReadRanks()
     return changed, learnedChanged
 end
 
-local LayoutBar, PlaceBar, SetTarget
+local LayoutBar, PlaceBar, SetTarget, TabRoom
 local opening = false   -- a click is waiting for the Poisons window
 
 -- Runs fn once the Poisons window is ready, opening it first if needed: crafting works through it.
@@ -421,6 +421,10 @@ local function Label(b)
     if glow ~= (b.glowing or false) then   -- only on a change, so a hover highlight is left alone
         b.glowing = glow
         if glow then b:LockHighlight() else b:UnlockHighlight() end
+        -- Side tabs hide the button's own highlight, so the tab glows instead.
+        if b.tab then
+            if glow then b.tab:LockHighlight() elseif not b:IsMouseOver() then b.tab:UnlockHighlight() end
+        end
     end
 end
 
@@ -522,6 +526,59 @@ local function CraftBubbles(name)
     end
 end
 
+-- Side tabs: the game's large side tab art (as Professions and Keep or Toss Forever use) down the merchant window's edge.
+local TAB_ICON, TAB_TRIM = 40, 0.07
+local tabW, tabH   -- the template's own size, read when UseTabs first builds one
+
+-- The button's tab, made on first use; nil when the client lacks the template.
+local function SideTab(b)
+    if b.tab ~= nil then return b.tab or nil end
+    local ok, tab = pcall(CreateFrame, "CheckButton", nil, b, "LargeSideTabButtonTemplate")
+    if not (ok and tab and tab.Icon) then
+        b.tab = false
+        return nil
+    end
+    tab:EnableMouse(false)   -- the button underneath takes the clicks
+    tab:SetPoint("TOPLEFT")
+    tab:SetFrameLevel(b:GetFrameLevel())
+    b.edge:SetFrameLevel(b:GetFrameLevel() + 2)   -- the numbers stay above the art
+    tab.Icon:SetSize(TAB_ICON, TAB_ICON)
+    tab.Icon:ClearAllPoints()
+    tab.Icon:SetPoint("CENTER", -2, 0)
+    tab.Icon:SetTexCoord(TAB_TRIM, 1 - TAB_TRIM, TAB_TRIM, 1 - TAB_TRIM)
+    if tab.Mask and tab.Icon.AddMaskTexture then tab.Icon:AddMaskTexture(tab.Mask) end
+    if tab.SelectedTexture then tab.SelectedTexture:Hide() end
+    b:HookScript("OnEnter", function() if b.tab and b.tab:IsShown() then b.tab:LockHighlight() end end)
+    b:HookScript("OnLeave", function() if b.tab and not b.glowing then b.tab:UnlockHighlight() end end)
+    b.tab = tab
+    return tab
+end
+
+-- Side tabs only while the bar hangs off the merchant window, only where the client has the art,
+-- and only beside Keep or Toss's own merchant tab, so the two match.
+local function KeepOrTossTab()
+    local db = C_AddOns.IsAddOnLoaded("KeepOrToss") and KeepOrTossDB
+    -- Only its Blizzard look (its default, so any theme it does not know) draws that tab; its other looks keep a bag button.
+    return type(db) == "table" and db.makeRoomMerchantBag ~= false and db.theme ~= "book" and db.theme ~= "minimal"
+end
+
+local hasTabArt
+local sessionTabs   -- tabs or not, held for an Unlock session: eUI cannot resize its mover until the session ends
+local function UseTabs()
+    if sessionTabs ~= nil then return sessionTabs end
+    if hasTabArt == nil then
+        -- Built once to be sure, since a client may list the template yet not build it with an icon.
+        local ok, probe = pcall(CreateFrame, "CheckButton", nil, UIParent, "LargeSideTabButtonTemplate")
+        hasTabArt = ok and probe ~= nil and probe.Icon ~= nil
+        if ok and probe then
+            probe:Hide()
+            tabW, tabH = math.floor((probe:GetWidth() or 0) + 0.5), math.floor((probe:GetHeight() or 0) + 0.5)
+            if tabW <= 0 or tabH <= 0 then tabW, tabH = 43, 55 end
+        end
+    end
+    return hasTabArt and KeepOrTossTab() and not R.pos
+end
+
 local function MakeButton(name)
     local b = CreateFrame("Button", nil, bar)
     b.name = name
@@ -555,11 +612,29 @@ end
 -- Unlock Mode previews every button that could show, wherever you are.
 -- `preview` forces the Unlock Mode layout (login sizes the bar that way for its mover).
 LayoutBar = function(preview)
-    local size, gap = Look("size"), Look("spacing")
-    local across = Look("layout") == "horizontal"
+    local tabs = UseTabs()
+    bar.tabbed = tabs and true or false
     preview = preview or unlocked
     bar.sells = Sells()
     local poisons = preview or bar.sells % 2 == 1
+    local function Shows(name)
+        local on
+        if name == FLASH then on = preview or bar.sells >= 2 else on = poisons and Known(name) end
+        return on and not (R.hidden and R.hidden[name])
+    end
+    -- Tabs touch, as the game's own do, and shrink to keep the column on the merchant window.
+    local fit = 1
+    if tabs then
+        local count = 0
+        for _, name in ipairs(Ordered()) do if Shows(name) then count = count + 1 end end
+        -- Twice: the column's start depends on its height (other tabs it must pass), and its height on the room below.
+        local full = math.max(count * tabH, 1)
+        fit = math.max(0.5, math.min(1, TabRoom(full) / full))
+        fit = math.max(0.5, math.min(1, TabRoom(full * fit) / full))
+    end
+    local size, gap = tabs and tabH * fit or Look("size"), tabs and 0 or Look("spacing")
+    local tw = tabs and tabW * fit
+    local across = not tabs and Look("layout") == "horizontal"
     local skin = ns.Skin()
     local font, fontSize = skin and skin.GetFont() or STANDARD_TEXT_FONT, Look("countSize")
     local outline = Look("countOutline")
@@ -568,14 +643,36 @@ LayoutBar = function(preview)
     local n = 0
     for _, name in ipairs(Ordered()) do
         local b = buttons[name] or MakeButton(name)
-        local on
-        if name == FLASH then on = preview or bar.sells >= 2 else on = poisons and Known(name) end
-        on = on and not (R.hidden and R.hidden[name])
+        local on = Shows(name)
         b:SetShown(on)
         if on then
+            local tab = tabs and SideTab(b)
+            b:SetSize(tw or size, size)
+            if tab then tab:SetScale(fit) end
             b.icon:SetTexture(ButtonIcon(name))
-            b:SetSize(size, size)
             ns.ApplyShape(b, Look("shape"))
+            b.icon:SetShown(not tab)
+            b.hl:SetShown(not tab)   -- the tab lights up its own way
+            b.shapeBorder:SetShown(not tab and b.shapeBorder:IsShown())
+            if tab then
+                tab.Icon:SetTexture(ButtonIcon(name))
+                b.edge:SetBackdropBorderColor(0, 0, 0, 0)
+            end
+            if b.tab then b.tab:SetShown(tab and true or false) end
+            if tab then
+                -- Label only passes on a change of glow, so a tab shown mid-glow takes it here.
+                if b.glowing then tab:LockHighlight() else tab:UnlockHighlight() end
+            end
+            -- On a tab the numbers keep inside its border: thicker on the right, where the tab's point is.
+            b.target:ClearAllPoints()
+            b.count:ClearAllPoints()
+            if tab then
+                b.target:SetPoint("TOPLEFT", tab, "TOPLEFT", 6, -7)
+                b.count:SetPoint("BOTTOMRIGHT", tab, "BOTTOMRIGHT", -9, 7)
+            else
+                b.target:SetPoint("TOPLEFT", 2, -2)
+                b.count:SetPoint("BOTTOMRIGHT", -2, 2)
+            end
             -- The user's eUI font, like the flyout's counts.
             for _, fs in ipairs({ b.target, b.count }) do
                 fs:SetFont(font, fontSize, flags)
@@ -590,23 +687,86 @@ LayoutBar = function(preview)
             n = n + 1
         end
     end
-    local long, short = math.max(n * (size + gap) - gap, 0), size
+    local long, short = math.max(n * (size + gap) - gap, 0), tw or size
     if across then bar:SetSize(long, short) else bar:SetSize(short, long) end
-    bar.bg:SetShown(Look("background"))
+    bar.bg:SetShown(Look("background") and not tabs)
+    -- Only when the column's height changed: a relayout runs on every wheel tick, and placing scans UIParent.
+    if tabs and not R.pos and not unlocked and bar.placedH ~= bar:GetHeight() then PlaceBar() end   -- clear of other tabs, now the column's height is known
     bar:SetShown(n > 0)
 end
 
 local function Enabled() return not R.off and IsPlayerSpell(2842) end   -- 2842: the Poisons spell
+
+-- How far below the merchant window's top the tabs start, in the bar's units: below the title bar, past any
+-- other addon's tab or button already standing out from that edge (Keep or Toss Forever's tab, for one).
+local TAB_TOP = 60
+local OTHERS_WIDEST = 90   -- wider than this, a frame beside the merchant window is a window, not a tab
+
+local function TabTop(height)
+    local m = MerchantFrame:GetEffectiveScale()
+    local right, top, bottom = MerchantFrame:GetRight(), MerchantFrame:GetTop(), MerchantFrame:GetBottom()
+    if not (right and top and bottom and MerchantFrame:IsShown()) then return TAB_TOP + tabH + 4 end
+    -- Compared on screen, as frames there may be scaled apart.
+    local b = bar:GetEffectiveScale()
+    right, top, bottom = right * m, top * m, bottom * m
+    -- Keep or Toss's tab may show after the column does and would then move aside: its spot under the title bar stays free.
+    local start = top - (TAB_TOP + tabH + 4) * b
+    local y, h = start, (height or bar:GetHeight() or 0) * b
+    local others = {}
+    local function consider(f)
+        if f == bar or not f:IsShown() or (f.IsForbidden and f:IsForbidden()) then return end
+        local fs = f:GetEffectiveScale()
+        if (f:GetWidth() or 0) * fs > OTHERS_WIDEST * m then return end
+        local l, lo, hi = f:GetLeft(), f:GetBottom(), f:GetTop()
+        if not (l and lo and hi) then return end
+        l, lo, hi = l * fs, lo * fs, hi * fs
+        if l >= right - 8 * m and l <= right + OTHERS_WIDEST * m and hi <= top + 4 * m and lo >= bottom - 4 * m then
+            others[#others + 1] = { lo = lo, hi = hi }
+        end
+    end
+    -- Others' frames may be restricted or carry secret sizes: one that cannot be read is passed over.
+    for _, f in ipairs({ MerchantFrame:GetChildren() }) do pcall(consider, f) end
+    -- Others' frames on UIParent placed against the merchant window.
+    for _, f in ipairs({ UIParent:GetChildren() }) do
+        if f ~= bar and not (f.IsForbidden and f:IsForbidden()) and f.GetPoint then
+            local ok, _, to = pcall(f.GetPoint, f, 1)
+            if ok and to == MerchantFrame then pcall(consider, f) end
+        end
+    end
+    -- Down past each one in the way until the column fits.
+    local moved = true
+    while moved do
+        moved = false
+        for _, o in ipairs(others) do
+            if o.hi > y - h - 2 and o.lo < y + 2 then
+                y, moved = o.lo - 2, true
+            end
+        end
+    end
+    -- Pushed off the window's bottom (a skin's edge frame, say): back under the title bar rather than hanging below.
+    if y - h < bottom then y = start end
+    return (top - y) / b
+end
+
+-- The height left for the tabs between their top and the merchant window's bottom, in the bar's units.
+TabRoom = function(columnH)
+    local height = MerchantFrame:GetHeight()
+    if not (height and MerchantFrame:IsShown()) then return math.huge end
+    return height * MerchantFrame:GetEffectiveScale() / bar:GetEffectiveScale() - TabTop(columnH) - 4
+end
 
 -- The default spot (beside the merchant window) as an offset from UIParent's top left: the open window's top right,
 -- or, while it is closed, where the game opens it: the left panel slot, LEFT_OFFSET across and TOP_OFFSET down.
 local function DefaultSpot()
     local s = MerchantFrame:GetEffectiveScale() / UIParent:GetEffectiveScale()
     local right, top = MerchantFrame:GetRight(), MerchantFrame:GetTop()
+    -- The same offsets PlaceBar anchors with at a vendor.
+    local dx, dy = 2, 0
+    if UseTabs() then dx, dy = 0, -TabTop() end
     if vendorOpen and right and top then
-        return right * s + 2, top * s - UIParent:GetHeight()
+        return right * s + dx, top * s - UIParent:GetHeight() + dy
     end
-    return GetUIPanelLayoutAttribute("LEFT_OFFSET") + MerchantFrame:GetWidth() * s + 2, GetUIPanelLayoutAttribute("TOP_OFFSET")
+    return GetUIPanelLayoutAttribute("LEFT_OFFSET") + MerchantFrame:GetWidth() * s + dx, GetUIPanelLayoutAttribute("TOP_OFFSET") + dy
 end
 
 -- Its own spot once moved in Unlock Mode, else beside the merchant window.
@@ -623,8 +783,16 @@ PlaceBar = function()
         pinX, pinY = DefaultSpot()
         bar:SetPoint("TOPLEFT", UIParent, "TOPLEFT", pinX, pinY)
     else
-        bar:SetPoint("TOPLEFT", MerchantFrame, "TOPRIGHT", 2, 0)
+        -- Side tabs sit against the edge below the title bar, as the game's own do.
+        if UseTabs() then
+            bar:SetPoint("TOPLEFT", MerchantFrame, "TOPRIGHT", 0, -TabTop())
+            bar.placedH = bar:GetHeight()
+        else
+            bar:SetPoint("TOPLEFT", MerchantFrame, "TOPRIGHT", 2, 0)
+        end
     end
+    -- A saved spot turns side tabs on or off, so a shown bar is laid out again.
+    if bar:IsShown() and (UseTabs() and true or false) ~= bar.tabbed then LayoutBar() end
 end
 
 local LAYOUTS = { vertical = "Vertical", horizontal = "Horizontal" }
@@ -723,6 +891,8 @@ function ns.RestockLogin()
     }, ADDON)
     EUI:RegisterUnlockModeListener(UNLOCK_KEY, function(active)
         unlocked = active == true
+        sessionTabs = nil
+        if unlocked then sessionTabs = UseTabs() and true or false end
         PlaceBar()   -- pins an unmoved bar for the session, or puts it back by the merchant window after
         UpdateBar()
         -- eUI builds the mover from this size once the listeners ran, and cannot resize it during the session
@@ -733,6 +903,7 @@ function ns.RestockLogin()
     ns.ElementOptions(UNLOCK_KEY, "Restock", "Restock", "RESTOCK AT VENDORS")
 end
 
+local tabCheckQueued   -- a MERCHANT_UPDATE re-place is pending
 local events = CreateFrame("Frame")
 events:RegisterEvent("MERCHANT_SHOW")
 events:RegisterEvent("MERCHANT_CLOSED")
@@ -803,10 +974,24 @@ events:SetScript("OnEvent", function(_, event, recipeID, _, spellID)
         Relabel()
     elseif event == "MERCHANT_SHOW" then
         vendorOpen = true
+        bar.placedH = nil   -- each visit looks for other tabs afresh
         UpdateBar()
+        -- Other addons may put their tabs up later in this same event: look again once they have.
+        C_Timer.After(0, function()
+            if vendorOpen and bar:IsShown() and bar.tabbed and not R.pos and not unlocked then bar.placedH = nil; LayoutBar() end
+        end)
     elseif event == "MERCHANT_UPDATE" then
         -- The list can still be loading at MERCHANT_SHOW; each purchase also fires this, and only a change in what is sold relays.
         if vendorOpen and Enabled() and bar.sells ~= Sells() then UpdateBar() end
+        -- Another addon's tab may show only once the list loads; the column's fit follows where it starts.
+        -- Each purchase fires this too, so a restock's run of them lays out once.
+        if not tabCheckQueued and vendorOpen and bar:IsShown() and bar.tabbed and not R.pos and not unlocked then
+            tabCheckQueued = true
+            C_Timer.After(0.3, function()
+                tabCheckQueued = false
+                if vendorOpen and bar:IsShown() and bar.tabbed and not R.pos and not unlocked then bar.placedH = nil; LayoutBar() end
+            end)
+        end
     elseif event == "MERCHANT_CLOSED" then
         vendorOpen = false
         wipe(ready)
@@ -819,7 +1004,10 @@ events:SetScript("OnEvent", function(_, event, recipeID, _, spellID)
         local g = ns.GROUP_OF_ITEM[recipeID]
         if recipeID == FLASH_POWDER or (g and g.kind == "poison") then
             RefreshEditor()
-            for name, b in pairs(buttons) do b.icon:SetTexture(ButtonIcon(name)) end
+            for name, b in pairs(buttons) do
+                b.icon:SetTexture(ButtonIcon(name))
+                if b.tab then b.tab.Icon:SetTexture(ButtonIcon(name)) end
+            end
         end
     elseif event == "SPELLS_CHANGED" then
         -- Learning a recipe changes your spells; this fires after the spellbook has it, so the read sees it.
@@ -958,8 +1146,18 @@ local function BuildPage(_, parent, yOffset)
     Row(LookDropdown("Layout", "layout", LAYOUTS, LAYOUT_ORDER, "Vertical: a column. Horizontal: a row."),
         LookDropdown("Icon Shape", "shape", ns.SHAPES, ns.SHAPE_ORDER))
     Row(LookSlider("Button Size", "size", 16, 64), LookSlider("Spacing", "spacing", 0, 10, 1, "Gap between the buttons."))
+    local tabbed = function() return UseTabs() and true or false end
     Row({ type = "toggle", text = "Background", tooltip = "Draws a themed panel behind the buttons.",
-        getValue = function() return Look("background") end, setValue = function(v) SetLook("background", v) end }, nil)
+        disabled = tabbed, disabledTooltip = "Keep or Toss",
+        getValue = function() return Look("background") end, setValue = function(v) SetLook("background", v) end })
+    -- eUI's mover menu has no reset, and side tabs need the default spot.
+    _, h = W:WideButton(parent, "Reset Position", y, function()
+        if unlocked then return end   -- eUI's mover would keep, and on closing save back, the old spot
+        R.pos = nil
+        if bar then PlaceBar() end
+        EUI:RefreshPage()
+    end)
+    y = y - h
 
     _, h = W:SectionHeader(parent, "NUMBERS", y)
     y = y - h
