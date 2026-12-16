@@ -1675,7 +1675,7 @@ local function CreateDock()
     main:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     main:SetScript("OnClick", function(_, button)
         if button == "RightButton" then
-            EUI.OpenPlugin(ADDON)
+            ns.OpenSettings(nil, "Dock")
         elseif Get("openMode") == "click" and not EUI:IsUnlockModeActive() then
             SetOpen(target == 0)
         end
@@ -1752,6 +1752,32 @@ local function ShiftDrag(handle, frame, onStop)
     end)
 end
 ns.ShiftDrag = ShiftDrag
+
+-- Opens a settings module (Dock when nil) and scrolls eUI's sidebar to its row, which sits low in a long list.
+-- ponytail: eUI exposes the sidebar's scroll frame but no way to reveal a row, so the row is found by its title.
+function ns.OpenSettings(moduleKey, title)
+    if not EUI.OpenPlugin(ADDON, moduleKey) or ns.standalone then return end
+    C_Timer.After(0.1, function()   -- the first open builds the panel a frame late
+        local frame = EUI._addonScrollFrame
+        local child = frame and frame:GetScrollChild()
+        if not child then return end
+        local want = { [title] = true, [L(title)] = true }
+        for _, row in ipairs({ child:GetChildren() }) do
+            local label = row._label
+            if label and want[label:GetText() or ""] and row:IsShown() then
+                local top, rowTop, rowH = child:GetTop(), row:GetTop(), row:GetHeight()
+                if not (top and rowTop) then return end
+                local at, cur, view = top - rowTop, frame:GetVerticalScroll() or 0, frame:GetHeight()
+                if at < cur or at + rowH > cur + view then
+                    -- From the list's own height: the frame's scroll range is still 0 right after the panel opens.
+                    local max = math.max(0, (child:GetHeight() or 0) - view)
+                    frame:SetVerticalScroll(math.max(0, math.min(max, at - (view - rowH) / 2)))
+                end
+                return
+            end
+        end
+    end)
+end
 
 -- Back to the default spot. Options.lua offers it, since standalone there is no Unlock Mode to reset in.
 function ns.ResetPosition()
@@ -2222,7 +2248,7 @@ local function Debug()
 end
 
 SlashCmdList.ELLESMEREPOISONS = function(msg)
-    if strtrim(msg or ""):lower() == "debug" then Debug() else EUI.OpenPlugin(ADDON) end
+    if strtrim(msg or ""):lower() == "debug" then Debug() else ns.OpenSettings(nil, "Dock") end
 end
 
 local events = CreateFrame("Frame")

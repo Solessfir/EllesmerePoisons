@@ -391,7 +391,7 @@ end
 
 local function OnClick(self, button)
     if button == "RightButton" then
-        EUI.OpenPlugin(ADDON, "Restock")
+        ns.OpenSettings("Restock", "Restock")
     elseif unlocked then
         return   -- a preview: away from a vendor there is nothing to buy
     elseif Busy(self.name) then
