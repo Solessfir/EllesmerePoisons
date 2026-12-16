@@ -755,13 +755,26 @@ TabRoom = function(columnH)
     return height * MerchantFrame:GetEffectiveScale() / bar:GetEffectiveScale() - TabTop(columnH) - 4
 end
 
+-- How far below the merchant window's top plain buttons start, in the bar's units: level with the first row's icons,
+-- wherever the window's skin puts them.
+local ICON_FRAME = 2   -- the merchant icon's border, drawn just outside it
+local function ListTop()
+    local button = MerchantItem1 and MerchantItem1.ItemButton
+    local item = button and (button.icon or button.Icon) or button
+    local top = MerchantFrame:GetTop()
+    local itemTop = item and item:IsShown() and item:GetTop()
+    if not (itemTop and top) then return 0 end
+    local below = top * MerchantFrame:GetEffectiveScale() - itemTop * button:GetEffectiveScale()
+    return math.max(0, below / bar:GetEffectiveScale() - ICON_FRAME)
+end
+
 -- The default spot (beside the merchant window) as an offset from UIParent's top left: the open window's top right,
 -- or, while it is closed, where the game opens it: the left panel slot, LEFT_OFFSET across and TOP_OFFSET down.
 local function DefaultSpot()
     local s = MerchantFrame:GetEffectiveScale() / UIParent:GetEffectiveScale()
     local right, top = MerchantFrame:GetRight(), MerchantFrame:GetTop()
     -- The same offsets PlaceBar anchors with at a vendor.
-    local dx, dy = 2, 0
+    local dx, dy = 2, vendorOpen and -ListTop() or 0
     if UseTabs() then dx, dy = 0, -TabTop() end
     if vendorOpen and right and top then
         return right * s + dx, top * s - UIParent:GetHeight() + dy
@@ -788,7 +801,7 @@ PlaceBar = function()
             bar:SetPoint("TOPLEFT", MerchantFrame, "TOPRIGHT", 0, -TabTop())
             bar.placedH = bar:GetHeight()
         else
-            bar:SetPoint("TOPLEFT", MerchantFrame, "TOPRIGHT", 2, 0)
+            bar:SetPoint("TOPLEFT", MerchantFrame, "TOPRIGHT", 2, -ListTop())
         end
     end
     -- A saved spot turns side tabs on or off, so a shown bar is laid out again.
@@ -975,11 +988,15 @@ events:SetScript("OnEvent", function(_, event, recipeID, _, spellID)
     elseif event == "MERCHANT_SHOW" then
         vendorOpen = true
         bar.placedH = nil   -- each visit looks for other tabs afresh
+        if not R.pos and not unlocked then PlaceBar() end   -- level with this window's list
         UpdateBar()
-        -- Other addons may put their tabs up later in this same event: look again once they have.
-        C_Timer.After(0, function()
-            if vendorOpen and bar:IsShown() and bar.tabbed and not R.pos and not unlocked then bar.placedH = nil; LayoutBar() end
-        end)
+        -- Other addons may put their tabs up, or a skin lay the list out, later in this same event: look again once they have.
+        local function Again()
+            if not (vendorOpen and bar:IsShown() and not R.pos and not unlocked) then return end
+            if bar.tabbed then bar.placedH = nil; LayoutBar() else PlaceBar() end
+        end
+        C_Timer.After(0, Again)
+        C_Timer.After(0.2, Again)   -- eUI's merchant skin seats the list's icons a moment later
     elseif event == "MERCHANT_UPDATE" then
         -- The list can still be loading at MERCHANT_SHOW; each purchase also fires this, and only a change in what is sold relays.
         if vendorOpen and Enabled() and bar.sells ~= Sells() then UpdateBar() end
