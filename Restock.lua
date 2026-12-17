@@ -622,17 +622,18 @@ LayoutBar = function(preview)
         if name == FLASH then on = preview or bar.sells >= 2 else on = poisons and Known(name) end
         return on and not (R.hidden and R.hidden[name])
     end
-    -- Tabs touch, as the game's own do, and shrink to keep the column on the merchant window.
-    local fit = 1
+    -- Tabs shrink to keep the column on the merchant window.
+    local fit, gap = 1, Look("spacing")
     if tabs then
         local count = 0
         for _, name in ipairs(Ordered()) do if Shows(name) then count = count + 1 end end
         -- Twice: the column's start depends on its height (other tabs it must pass), and its height on the room below.
-        local full = math.max(count * tabH, 1)
+        local full = math.max(count * tabH + math.max(count - 1, 0) * gap, 1)
         fit = math.max(0.5, math.min(1, TabRoom(full) / full))
         fit = math.max(0.5, math.min(1, TabRoom(full * fit) / full))
     end
-    local size, gap = tabs and tabH * fit or Look("size"), tabs and 0 or Look("spacing")
+    local size = tabs and tabH * fit or Look("size")
+    if tabs then gap = gap * fit end
     local tw = tabs and tabW * fit
     local across = not tabs and Look("layout") == "horizontal"
     local skin = ns.Skin()
